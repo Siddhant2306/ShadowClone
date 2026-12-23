@@ -1,0 +1,14 @@
+README.md
+pyproject.toml
+meeting_transcriber/__init__.py
+meeting_transcriber/app.py
+meeting_transcriber/transcription.py
+meeting_transcriber.egg-info/PKG-INFO
+meeting_transcriber.egg-info/SOURCES.txt
+meeting_transcriber.egg-info/dependency_links.txt
+meeting_transcriber.egg-info/requires.txt
+meeting_transcriber.egg-info/top_level.txt
+meeting_transcriber/static/app.js
+meeting_transcriber/static/index.html
+meeting_transcriber/static/pcm-capture.js
+meeting_transcriber/static/styles.css

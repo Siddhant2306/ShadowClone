@@ -9,6 +9,8 @@ class TranscriptEvent:
     text: str = ""
     segment_id: str = ""
     latency_ms: float | None = None
+    turn_id: str = ""
+    speaker_id: int | None = None
 
 
 class STT(Protocol):

@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 from app.config import ALLOWED_ORIGINS
 from app.diagnostics import TraceMiddleware, emit
-from app.routes import auth, profile, memories, voice, conversations, health, realtime
+from app.routes import auth, profile, memories, voice, conversations, health, realtime, meeting_transcript
 from app.realtime.engine import SessionManager
 
 
@@ -50,6 +50,7 @@ for router in (
     conversations.router,
     health.router,
     realtime.router,
+    meeting_transcript.router,
 ):
     app.include_router(router)
 

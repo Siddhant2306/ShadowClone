@@ -9,7 +9,6 @@ import os
 import re
 import uuid
 import time
-import asyncio
 from collections.abc import AsyncIterator
 
 import httpx
@@ -18,6 +17,16 @@ from app.diagnostics import emit
 from app.reasoning import Reply, participant_prompt, system_prompt
 from app.services.reply_quality import echoes_question, normalized_words
 from .contracts import ProviderError
+
+
+def max_response_words() -> int:
+    try:
+        value = int(os.getenv("REALTIME_MAX_RESPONSE_WORDS", "120"))
+    except ValueError as exc:
+        raise ProviderError("REALTIME_MAX_RESPONSE_WORDS must be an integer.") from exc
+    if not 30 <= value <= 300:
+        raise ProviderError("REALTIME_MAX_RESPONSE_WORDS must be between 30 and 300.")
+    return value
 
 
 class SpeechJSON:
@@ -122,60 +131,42 @@ class StreamingReasoner:
     def __init__(self, client: httpx.AsyncClient | None = None):
         self.client = client or httpx.AsyncClient(timeout=httpx.Timeout(120, connect=5))
         self.first_token_at: float | None = None
-        self.warmup_task: asyncio.Task | None = None
         self.confidence: float | None = None
         self.requires_approval: bool | None = None
 
-    def start_warmup(self) -> None:
-        if self.warmup_task is None:
-            self.warmup_task = asyncio.create_task(self._warmup())
-
-    async def _warmup(self) -> None:
-        """Load the local model while disclosure plays, without generating an answer."""
-        started = time.perf_counter()
-        try:
-            response = await self.client.post(
-                os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
-                + "/api/generate",
-                json={
-                    "model": os.getenv("LLM_MODEL", "qwen3:4b"),
-                    "stream": False,
-                    "keep_alive": "30m",
-                },
-            )
-            response.raise_for_status()
-            emit(
-                "realtime.model.warmed",
-                elapsed_ms=(time.perf_counter() - started) * 1000,
-            )
-        except httpx.HTTPError as exc:
-            emit("realtime.model.warmup_failed", error_type=type(exc).__name__)
-
     async def stream(self, context: dict) -> AsyncIterator[str]:
-        if self.warmup_task:
-            await asyncio.shield(self.warmup_task)
-        if os.getenv("LLM_PROVIDER", "ollama") != "ollama":
-            raise ProviderError(
-                "The real-time path currently requires LLM_PROVIDER=ollama."
-            )
+        api_key = os.getenv("GNANI_API_KEY", "").strip()
+        if not api_key:
+            raise ProviderError("Configure GNANI_API_KEY for real-time reasoning.")
         schema = Reply.model_json_schema()
         order = ["requires_approval", "confidence", "reason", "response_text"]
         schema["properties"] = {key: schema["properties"][key] for key in order}
         schema["required"] = order
         schema["additionalProperties"] = False
+        response_words = max_response_words()
         prompt = system_prompt() + (
             "\nREAL-TIME OUTPUT ORDER: Emit exactly these fields in this order: "
             "requires_approval, confidence, reason, response_text. Keep reason under "
             "eight words. response_text MUST be the last field. Emit the actual answer, "
-            "not a copy of the participant's question. All other instructions still apply."
+            "not a copy of the participant's question. Keep response_text concise and "
+            f"conversational, normally no more than {response_words} words. Use natural "
+            "spoken English or Hinglish in the participant's language and style. "
+            "All other instructions still apply."
         )
         payload = {
-            "model": os.getenv("LLM_MODEL", "qwen3:4b"),
+            "model": os.getenv("GNANI_LLM_MODEL", "evon-v3.5"),
             "stream": True,
-            "think": False,
-            "format": schema,
-            "options": {"temperature": 0, "num_predict": 1000},
-            "keep_alive": "30m",
+            "reasoning_effort": "none",
+            "temperature": 0,
+            "max_tokens": min(1360, max(280, response_words * 4 + 160)),
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "reply",
+                    "strict": True,
+                    "schema": schema,
+                },
+            },
             "messages": [
                 {"role": "system", "content": prompt},
                 {"role": "user", "content": participant_prompt(context)},
@@ -185,7 +176,7 @@ class StreamingReasoner:
         emit(
             "ai.request",
             call_id=call_id,
-            provider="ollama",
+            provider="gnani",
             realtime=True,
             content=payload,
         )
@@ -200,18 +191,26 @@ class StreamingReasoner:
         try:
             async with self.client.stream(
                 "POST",
-                os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
-                + "/api/chat",
+                "https://api.vachana.ai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
                 json=payload,
             ) as response:
                 response.raise_for_status()
                 async for line in response.aiter_lines():
                     if not line:
                         continue
-                    event = json.loads(line)
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        completed = True
+                        break
+                    event = json.loads(data)
                     if "error" in event:
-                        raise ProviderError("Ollama reported a generation error.")
-                    fragment = event.get("message", {}).get("content", "")
+                        raise ProviderError("Gnani reported a generation error.")
+                    choices = event.get("choices", [])
+                    choice = choices[0] if choices else {}
+                    fragment = choice.get("delta", {}).get("content", "")
                     if fragment:
                         if self.first_token_at is None:
                             self.first_token_at = time.perf_counter()
@@ -249,18 +248,18 @@ class StreamingReasoner:
                                     released = True
                                     yield held
                                     held = ""
-                    if event.get("done") is True:
+                    if choice.get("finish_reason") is not None:
                         completed = True
                         emit(
                             "ai.usage",
                             call_id=call_id,
-                            provider="ollama",
-                            prompt_tokens=event.get("prompt_eval_count"),
-                            completion_tokens=event.get("eval_count"),
+                            provider="gnani",
+                            prompt_tokens=(event.get("usage") or {}).get("prompt_tokens"),
+                            completion_tokens=(event.get("usage") or {}).get("completion_tokens"),
                         )
                         break
             if not completed:
-                raise ProviderError("Ollama stream ended before completion.")
+                raise ProviderError("Gnani stream ended before completion.")
             reply = parser.finish()
             if echoes_question(context.get("question", ""), reply.response_text):
                 raise ProviderError(
@@ -269,13 +268,18 @@ class StreamingReasoner:
             if held:
                 yield held
             emit("ai.complete", call_id=call_id, content=reply.model_dump())
-        except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in {401, 403}:
+                raise ProviderError(
+                    "Gnani rejected GNANI_API_KEY or the key lacks LLM API access."
+                ) from exc
+            raise ProviderError(
+                f"Gnani reasoning request failed (HTTP {exc.response.status_code})."
+            ) from exc
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError) as exc:
             raise ProviderError(
                 "Reasoning failed or returned invalid streaming output."
             ) from exc
 
     async def close(self) -> None:
-        if self.warmup_task and not self.warmup_task.done():
-            self.warmup_task.cancel()
-            await asyncio.gather(self.warmup_task, return_exceptions=True)
         await self.client.aclose()

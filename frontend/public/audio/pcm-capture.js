@@ -1,9 +1,10 @@
-/* Runs on the audio render thread. Fixed 512-sample PCM frames, never WAV blobs. */
+/* Runs on the audio render thread. Streams fixed-size PCM16 frames, never WAV blobs. */
 class PCMCapture extends AudioWorkletProcessor {
   constructor() {
     super();
     this.enabled = false;
-    this.frame = new Int16Array(512);
+    this.frameSamples = 512;
+    this.frame = new Int16Array(this.frameSamples);
     this.offset = 0;
     this.speechSamples = 0;
     this.silenceSamples = 0;
@@ -12,6 +13,12 @@ class PCMCapture extends AudioWorkletProcessor {
     this.startThresholdSamples = sampleRate * 0.04;
     this.port.onmessage = ({ data }) => {
       let configured = false;
+      if (Number.isInteger(data.frameSamples) && data.frameSamples >= 128 && data.frameSamples <= 2048) {
+        this.frameSamples = data.frameSamples;
+        this.frame = new Int16Array(this.frameSamples);
+        this.offset = 0;
+        configured = true;
+      }
       if (Number.isFinite(data.naturalPauseMs)) {
         this.pauseThresholdSamples =
           sampleRate * Math.max(150, Math.min(1500, data.naturalPauseMs)) / 1000;
@@ -39,7 +46,7 @@ class PCMCapture extends AudioWorkletProcessor {
       energy += sample * sample;
       sample = Math.max(-1, Math.min(1, sample));
       this.frame[this.offset++] = sample < 0 ? sample * 32768 : sample * 32767;
-      if (this.offset === 512) {
+      if (this.offset === this.frameSamples) {
         this.port.postMessage({ type: "pcm", buffer: this.frame.buffer }, [
           this.frame.buffer,
         ]);

@@ -1738,6 +1738,20 @@ button:disabled {
   border-bottom: 1px solid var(--line);
 }
 
+.meeting-transcript-page .meeting-transcript {
+  min-height: 180px;
+  max-height: 55vh;
+  overflow: auto;
+}
+
+.meeting-transcript-page .meeting-transcript article p {
+  margin: 6px 0 0;
+}
+
+.meeting-transcript-page .transcript-pending {
+  opacity: 0.68;
+}
+
 .voice-recorder {
   margin: 18px 0;
 }

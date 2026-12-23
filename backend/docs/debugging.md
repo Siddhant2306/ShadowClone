@@ -40,6 +40,8 @@ are redacted. Binary audio is represented by byte count, never audio contents.
 | `audio.validated` | WAV size, duration and format |
 | `voice.request`, `voice.response`, `voice.response.json` | Gnani endpoint, safe request data, response status/size/content and duration |
 | `speech.transcribed`, `speech.cleaned` | Recognized speech and text prepared for synthesis |
+| `realtime.transcript.interim`, `realtime.transcript.final` | Interim/final real-time user transcript, session and turn IDs |
+| `realtime.response.phrase`, `realtime.playback.phrase` | Response chunks queued for TTS and chunks acknowledged as played |
 | `websocket.*`, `live.*` | Audio arrival, transcript, turn boundaries, outgoing statuses/replies |
 | `ai.start`, `ai.prompt`, `ai.request` | Context, full composed prompts and outgoing Ollama payload |
 | `ai.usage` | Provider-reported input/output token counts, not estimates |

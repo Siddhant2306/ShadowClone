@@ -14,14 +14,18 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from app.diagnostics import emit
 from .contracts import ProviderError, TranscriptEvent
+from .vad import TurnDetector, silence_window_ms
 
 
 class TurnTranscript:
     """Accumulate finalized segments until an utterance boundary, not each result."""
 
-    def __init__(self):
+    def __init__(self, session_id: str = "", diarize: bool = False):
         self.parts = []
         self.seen = set()
+        self.detector = TurnDetector(session_id)
+        self.diarize = diarize
+        self.speaker_id = None
 
     def feed(self, data):
         kind = data.get("type")
@@ -30,40 +34,85 @@ class TurnTranscript:
                 "Deepgram recognition failed. Check backend configuration."
             )
         if kind == "SpeechStarted":
-            return [TranscriptEvent("speech_start")]
+            event = self.detector.speech_started()
+            return [TranscriptEvent(event.type, turn_id=event.turn_id)]
         if kind == "UtteranceEnd":
-            return self.finish()
+            return self._finish_turn()
         if kind != "Results":
             return []
+        if not self.detector.turn_id:
+            self.detector.speech_started()
         alternatives = data.get("channel", {}).get("alternatives", [])
         text = alternatives[0].get("transcript", "").strip() if alternatives else ""
+        words = alternatives[0].get("words", []) if alternatives else []
+        speakers = [word.get("speaker") for word in words if isinstance(word.get("speaker"), int)]
+        speaker_id = max(set(speakers), key=speakers.count) if speakers else self.speaker_id
         if data.get("is_final"):
             segment = (data.get("start"), data.get("duration"))
             if segment not in self.seen:
                 self.seen.add(segment)
                 if text:
                     self.parts.append(text)
+                    self.speaker_id = speaker_id
             text = ""
         combined = " ".join([*self.parts, *([text] if text else [])])
         if len(combined) > 4000:
             raise ProviderError("Please use shorter questions for live conversation.")
         if data.get("speech_final"):
-            return self.finish()
-        return [TranscriptEvent("partial", combined)] if combined else []
+            return self._finish_turn()
+        return (
+            [
+                TranscriptEvent(
+                    "partial", combined, turn_id=self.detector.turn_id, speaker_id=speaker_id
+                )
+            ]
+            if combined
+            else []
+        )
 
-    def finish(self):
+    def finish(self, turn_id: str = ""):
         text = " ".join(self.parts)
+        speaker_id = self.speaker_id
         self.parts.clear()
+        self.speaker_id = None
         # Keep a bounded set to ignore duplicated final segments across boundaries.
         if len(self.seen) > 256:
             self.seen.clear()
-        return [TranscriptEvent("final", text, uuid.uuid4().hex)] if text else []
+        turn_id = turn_id or self.detector.turn_id or uuid.uuid4().hex
+        self.detector.turn_id = ""
+        return (
+            [TranscriptEvent("final", text, uuid.uuid4().hex, turn_id=turn_id, speaker_id=speaker_id)]
+            if text
+            else []
+        )
+
+    def _finish_turn(self):
+        if not self.detector.turn_id and not self.parts:
+            return []
+        self.detector.speech_ended()
+        finalized = self.detector.turn_finalized()
+        final = self.finish(finalized.turn_id)
+        if not final:
+            return []
+        events = [
+            TranscriptEvent("speech_ended", turn_id=finalized.turn_id),
+            TranscriptEvent("turn_finalized", turn_id=finalized.turn_id),
+        ]
+        events.append(final[0])
+        return events
 
 
 class DeepgramSTT:
-    def __init__(self, session_id: str, sample_rate: int = 16000, connector=connect):
+    def __init__(
+        self,
+        session_id: str,
+        sample_rate: int = 16000,
+        frame_samples: int = 512,
+        connector=connect,
+    ):
         self.session_id = session_id
         self.sample_rate = sample_rate
+        self.frame_samples = frame_samples
         self.connector = connector
         self.socket = None
         self.closed = False
@@ -87,10 +136,11 @@ class DeepgramSTT:
                         "sample_rate": self.sample_rate,
                         "channels": 1,
                         "interim_results": "true",
-                        "endpointing": 500,
-                        "utterance_end_ms": 1000,
+                        "endpointing": silence_window_ms(),
+                        "utterance_end_ms": max(1000, silence_window_ms() + 200),
                         "vad_events": "true",
                         "smart_format": "true",
+                        **({"diarize": "true"} if self.diarize else {}),
                     }
                 )
                 self.socket = await self.connector(
@@ -101,13 +151,15 @@ class DeepgramSTT:
                     max_size=65536,
                     max_queue=8,
                 )
-                transcript = TurnTranscript()
+                transcript = TurnTranscript(self.session_id, diarize=self.diarize)
                 yield TranscriptEvent("connected")
 
                 async def send_audio() -> None:
                     async for frame in audio:
-                        if len(frame) != 1024:
-                            raise ProviderError("Audio must be 1024-byte PCM frames.")
+                        if len(frame) != self.frame_samples * 2:
+                            raise ProviderError(
+                                f"Audio must be {self.frame_samples}-sample PCM16 frames."
+                            )
                         await self.socket.send(frame)
 
                 sender = asyncio.create_task(send_audio())

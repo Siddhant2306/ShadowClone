@@ -2,6 +2,9 @@ import { debugEvent } from "./debug";
 
 export type VoiceEvent = {
   type: string;
+  session_id?: string;
+  turn_id?: string;
+  revision?: number;
   text?: string;
   message?: string;
   state?: string;
@@ -9,6 +12,13 @@ export type VoiceEvent = {
   metrics?: Record<string, number | null>;
   natural_pause_ms?: number;
   speech_start_ms?: number;
+};
+
+export type RealtimeAudioFormat = {
+  sample_rate: number;
+  channels: number;
+  sample_format: "pcm_s16le";
+  frame_samples: number;
 };
 
 export class RealtimeClient {
@@ -31,17 +41,44 @@ export class RealtimeClient {
   private ended = new Set<number>();
   private acknowledged = 0;
   private id = "";
+  private sessionBytes = new Uint8Array(16);
+  private inputSequence = 0;
+  private inputFrameSamples = 512;
+  private inputSampleRate = 16000;
 
   constructor(private event: (event: VoiceEvent) => void) {}
 
-  async start(id: string, source: "microphone" | "tab", outputDevice = "") {
+  async start(
+    id: string,
+    source: "microphone" | "tab",
+    outputDevice = "",
+    format: RealtimeAudioFormat = {
+      sample_rate: 16000,
+      channels: 1,
+      sample_format: "pcm_s16le",
+      frame_samples: 512,
+    },
+  ) {
+    if (!/^[0-9a-f]{32}$/i.test(id))
+      throw new Error("The server returned an invalid session ID.");
+    if (
+      format.channels !== 1 ||
+      format.sample_format !== "pcm_s16le" ||
+      !Number.isInteger(format.sample_rate) ||
+      !Number.isInteger(format.frame_samples)
+    )
+      throw new Error("The server returned an unsupported audio format.");
     this.id = id;
+    this.inputSampleRate = format.sample_rate;
+    this.inputFrameSamples = format.frame_samples;
+    for (let i = 0; i < this.sessionBytes.length; i++)
+      this.sessionBytes[i] = Number.parseInt(id.slice(i * 2, i * 2 + 2), 16);
     this.stopped = false;
-    this.context = new AudioContext({ sampleRate: 16000 });
+    this.context = new AudioContext({ sampleRate: this.inputSampleRate });
     await this.context.resume();
     if (this.stopped) return;
-    if (this.context.sampleRate !== 16000)
-      throw new Error("This browser cannot capture at 16 kHz.");
+    if (this.context.sampleRate !== this.inputSampleRate)
+      throw new Error(`This browser cannot capture at ${this.inputSampleRate} Hz.`);
     if (outputDevice) {
       const routable = this.context as AudioContext & {
         setSinkId?: (id: string) => Promise<void>;
@@ -79,6 +116,7 @@ export class RealtimeClient {
     await this.context.audioWorklet.addModule("/audio/pcm-capture.js");
     if (this.stopped) return;
     this.capture = new AudioWorkletNode(this.context, "pcm-capture");
+    this.capture.port.postMessage({ frameSamples: this.inputFrameSamples });
     this.source = this.context.createMediaStreamSource(this.stream);
     this.source.connect(this.capture);
     // Worklet produces silent output; this keeps the capture graph active without mic feedback.
@@ -99,7 +137,17 @@ export class RealtimeClient {
           void this.stop();
           return;
         }
-        this.socket.send(data.buffer);
+        const sequence = ++this.inputSequence;
+        if (sequence > 0xffffffff) {
+          this.event({ type: "error", message: "Audio sequence limit reached. Restart the session." });
+          void this.stop();
+          return;
+        }
+        const packet = new Uint8Array(20 + data.buffer.byteLength);
+        packet.set(this.sessionBytes, 0);
+        new DataView(packet.buffer).setUint32(16, sequence);
+        packet.set(new Uint8Array(data.buffer), 20);
+        this.socket.send(packet.buffer);
       }
     };
     this.connect();
@@ -107,6 +155,7 @@ export class RealtimeClient {
 
   private connect() {
     if (this.stopped) return;
+    this.inputSequence = 0;
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(
       `${scheme}//${location.host}/api/realtime/sessions/${this.id}/media`,
@@ -126,6 +175,7 @@ export class RealtimeClient {
         this.event({ type: "error", message: "Invalid session event." });
         return;
       }
+      if (message.session_id && message.session_id !== this.id) return;
       debugEvent("realtime.event", {
         type: message.type,
         generation: message.generation,

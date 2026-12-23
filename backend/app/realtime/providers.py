@@ -234,6 +234,15 @@ class GnaniTTS:
             TypeError,
         ) as exc:
             await self.close()
+            emit(
+                "realtime.tts.connection_failed",
+                error_type=type(exc).__name__,
+                status_code=(
+                    exc.response.status_code
+                    if isinstance(exc, InvalidStatus)
+                    else None
+                ),
+            )
             raise ProviderError(
                 "Cloned voice streaming failed; check Gnani access and connection."
             ) from exc

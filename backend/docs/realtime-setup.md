@@ -7,8 +7,8 @@ The **Real-time voice** page supports microphone conversations and shared-tab au
 previous meeting mode** button opens the original implementation. Uploaded recordings,
 voice enrollment, profiles, memories and approval-led simulations are preserved.
 
-AudioWorklet → 16 kHz mono PCM → authenticated FastAPI WebSocket → persistent
-Deepgram interim transcripts → speculative Ollama draft → final-match check → phrase queue →
+AudioWorklet → configurable mono PCM16 frames → authenticated FastAPI WebSocket → persistent
+Deepgram interim transcripts → speculative Gnani draft → final-match check → phrase queue →
 persistent Gnani cloned-voice TTS socket → 24 kHz PCM playback.
 
 This uses your existing `vachana-vc-v1` embedding. No catalog voice is substituted.
@@ -27,14 +27,14 @@ Use Python 3.11 or newer (verified here with 3.13). From the repository folder:
 Retain the existing database and Gnani settings in `backend/.env`:
 
 ```env
-LLM_PROVIDER=ollama
-LLM_MODEL=qwen3:4b
-OLLAMA_BASE_URL=http://127.0.0.1:11434
+GNANI_LLM_MODEL=evon-v3.5
 REALTIME_ENABLED=true
 DEEPGRAM_API_KEY=your_deepgram_key
 REALTIME_PHRASE_MIN_WORDS=5
+REALTIME_MAX_RESPONSE_WORDS=120
 REALTIME_SPEECH_START_MS=40
 REALTIME_NATURAL_PAUSE_MS=350
+REALTIME_TURN_SILENCE_MS=900
 REALTIME_STABILITY_MS=250
 REALTIME_FINAL_WAIT_MS=100
 REALTIME_FINAL_TIMEOUT_MS=1800
@@ -46,9 +46,30 @@ DEBUG_LOG_CONTENT=false
 ```
 
 `DEEPGRAM_API_KEY`, `GNANI_API_KEY` and `DATABASE_URL` stay server-side.
-Deepgram supplies recognition; Gnani needs cloned-voice TTS access.
+Deepgram supplies recognition. `GNANI_API_KEY` powers cloned-voice TTS and
+streaming Gnani reasoning; ensure the key has LLM API access as well as TTS access.
+`REALTIME_NATURAL_PAUSE_MS` is a provisional local pause signal used for drafting.
+`REALTIME_TURN_SILENCE_MS` controls Deepgram endpointing (400–2500 ms, default
+900 ms); a short pause can emit `speech_ended`, while `turn_finalized` follows
+the provider's finalized transcript after the silence window. Speaking again
+interrupts the current reply through the separate interrupt event.
+`REALTIME_MAX_RESPONSE_WORDS` sets the usual spoken reply target (30–300 words,
+default 120); the model's token budget scales with it.
 
-Keep Ollama running, then use two terminals:
+The default input is 16 kHz, mono, signed 16-bit little-endian PCM in 512-sample
+frames (32 ms per frame). `POST /api/realtime/sessions` returns this format to
+the browser. Override it with `REALTIME_INPUT_SAMPLE_RATE` (8000, 16000, 24000,
+32000, 44100 or 48000) and `REALTIME_INPUT_FRAME_SAMPLES` (128–2048). The browser
+requests that sample rate from `AudioContext` and stops with a clear error if
+the device cannot provide it.
+
+Each client-to-server binary packet is: 16 raw session-ID bytes, a 4-byte
+big-endian sequence number, then one little-endian PCM16 frame. The backend
+checks the session and contiguous sequence before forwarding only the PCM frame
+to Deepgram. Sequence numbering restarts on WebSocket reconnect; a reconnect
+uses the same session ID and session endpoint.
+
+Start the backend and frontend in two terminals:
 
 ```powershell
 cd C:\Users\Siddhant\ShadowClone\backend
@@ -133,7 +154,7 @@ final arrives before the reconciliation timeout, the event is logged and marked 
 than silently treated as confirmed. Ordinary final-transcript turns retain
 phrase-by-phrase LLM/TTS streaming.
 
-Ollama must emit approval metadata before `response_text`. The schema, hard prompt,
+Gnani must emit approval metadata before `response_text`. The schema, hard prompt,
 and incremental parser enforce that ordering before releasing speech. Wrong field
 order fails closed. Once spoken, a phrase cannot be retracted; a later malformed
 response cancels remaining audio. This is an inherent difference from the old
@@ -156,7 +177,7 @@ measurement. `time_to_first_audible_from_turn_ms` measures from the first captur
 turn audio; `time_to_first_audible_ms` measures from final transcription. Early commits
 may happen before final transcription, which is marked separately. `realtime.playback.stopped`
 and browser debug events measure local playback-stop handling, not acoustic output.
-Token counts come from Ollama's final event; interrupted calls may not report them.
+Token counts come from Gnani's final event when provided; interrupted calls may not report them.
 
 ```powershell
 Get-Content .\backend\logs\debug.jsonl -Tail 30 -Wait
@@ -235,7 +256,7 @@ real-recording evaluation before being treated as reliable for every language/ac
 
 Logs include `realtime.draft.started`, `.cancelled`, `.reused` and turn metrics.
 This reduces remaining work after speech ends when a draft matches; it cannot promise
-instant playback on a slow Ollama machine or when the final question changes.
+instant playback while Gnani is streaming or when the final question changes.
 Legacy record-and-submit endpoints retain their existing Gnani STT behavior.
 
 Provider contracts: https://developers.deepgram.com/docs/understand-endpointing-interim-results

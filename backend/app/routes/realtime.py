@@ -22,6 +22,25 @@ from app.realtime.providers import GnaniTTS
 from app.realtime.reasoning import StreamingReasoner
 
 router = APIRouter(tags=["realtime"])
+SUPPORTED_INPUT_RATES = {8000, 16000, 24000, 32000, 44100, 48000}
+
+
+def audio_format() -> dict[str, Any]:
+    try:
+        sample_rate = int(os.getenv("REALTIME_INPUT_SAMPLE_RATE", "16000"))
+        frame_samples = int(os.getenv("REALTIME_INPUT_FRAME_SAMPLES", "512"))
+    except ValueError as exc:
+        raise HTTPException(503, "Real-time PCM format settings must be integers.") from exc
+    if sample_rate not in SUPPORTED_INPUT_RATES:
+        raise HTTPException(503, "Unsupported REALTIME_INPUT_SAMPLE_RATE.")
+    if not 128 <= frame_samples <= 2048:
+        raise HTTPException(503, "REALTIME_INPUT_FRAME_SAMPLES must be between 128 and 2048.")
+    return {
+        "sample_rate": sample_rate,
+        "channels": 1,
+        "sample_format": "pcm_s16le",
+        "frame_samples": frame_samples,
+    }
 
 
 def enabled() -> bool:
@@ -40,8 +59,11 @@ def config(uid=Depends(account)):
         "transport": "websocket",
         "stt_partial_results": True,
         "stt_provider": "deepgram",
+        "reasoning_provider": "gnani",
+        "reasoning_model": os.getenv("GNANI_LLM_MODEL", "evon-v3.5"),
         "voice_model": "vachana-vc-v1",
         "telephony": "requires_provider_configuration",
+        "audio_format": audio_format(),
     }
 
 
@@ -55,14 +77,16 @@ def create_session(
         raise HTTPException(
             422, "Consent to the disclosed AI conversation is required."
         )
-    if not os.getenv("GNANI_API_KEY"):
-        raise HTTPException(503, "Configure GNANI_API_KEY on the backend.")
+    if not os.getenv("GNANI_API_KEY", "").strip():
+        raise HTTPException(503, "Configure GNANI_API_KEY for real-time reasoning and TTS.")
     if not os.getenv("DEEPGRAM_API_KEY", "").strip():
         raise HTTPException(503, "Configure DEEPGRAM_API_KEY on the backend.")
-    if os.getenv("LLM_PROVIDER", "ollama") != "ollama":
-        raise HTTPException(503, "Real-time voice currently requires Ollama.")
     try:
-        return {"id": repository.create(db, uid, body.context.strip())}
+        fmt = audio_format()
+        return {
+            "id": repository.create(db, uid, body.context.strip()),
+            "audio_format": fmt,
+        }
     except ProviderError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -100,18 +124,27 @@ async def media(socket: WebSocket, cid: str):
     async def persist(rows):
         await run_in_threadpool(repository.append_transcript, cid, rows)
 
+    fmt = audio_format()
     engine = ConversationEngine(
         cid,
         state["user_id"],
         "browser_realtime",
         state["context"],
-        DeepgramSTT(cid),
+        DeepgramSTT(
+            cid,
+            sample_rate=fmt["sample_rate"],
+            frame_samples=fmt["frame_samples"],
+        ),
         StreamingReasoner(),
         GnaniTTS(state["embedding"]),
         transport,
         persist,
+        input_sample_rate=fmt["sample_rate"],
+        input_frame_samples=fmt["frame_samples"],
     )
     registered = claimed = completed = False
+    expected_input_sequence = 1
+    expected_session = bytes.fromhex(cid) if len(cid) == 32 else b""
     await socket.accept()
     try:
         manager.add(engine)
@@ -143,7 +176,16 @@ async def media(socket: WebSocket, cid: str):
             if message["type"] == "websocket.disconnect":
                 break
             if message.get("bytes") is not None:
-                await engine.feed(message["bytes"])
+                packet = message["bytes"]
+                if len(packet) < 20 or not expected_session:
+                    raise ProviderError("Malformed session audio packet.")
+                if packet[:16] != expected_session:
+                    raise ProviderError("Audio packet session ID does not match.")
+                sequence = struct.unpack("!I", packet[16:20])[0]
+                if sequence != expected_input_sequence:
+                    raise ProviderError("Audio packet sequence is missing or out of order.")
+                expected_input_sequence += 1
+                await engine.feed(packet[20:])
                 continue
             raw = message.get("text", "")
             if len(raw) > 1024:

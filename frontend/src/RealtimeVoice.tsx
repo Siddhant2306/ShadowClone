@@ -38,6 +38,9 @@ export default function RealtimeVoice({ initialSource = "microphone", onLegacy }
     const labels: Record<string, string> = {
       ready: "Playing the AI disclosure before listening…",
       listening: "Listening. You can interrupt while the clone speaks.",
+      speech_started: "Hearing you speak…",
+      speech_ended: "You paused. Waiting for the end of your thought…",
+      turn_finalized: "Your turn is complete. Preparing the response…",
       drafting: "Listening and preparing an answer as you speak…",
       early_committed: "Responding at a natural pause…",
       thinking: "Preparing an answer…",
@@ -106,7 +109,7 @@ export default function RealtimeVoice({ initialSource = "microphone", onLegacy }
       }
       const next = new RealtimeClient(receive);
       client.current = next;
-      await next.start(data.id, source, output);
+      await next.start(data.id, source, output, data.audio_format);
     } catch (reason) {
       await client.current?.stop();
       setActive(false);
