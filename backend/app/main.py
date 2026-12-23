@@ -1,14 +1,24 @@
 """FastAPI application setup and route registration."""
 
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 from app.config import ALLOWED_ORIGINS
 from app.diagnostics import TraceMiddleware, emit
-from app.routes import auth, profile, memories, voice, conversations, health
+from app.routes import auth, profile, memories, voice, conversations, health, realtime
+from app.realtime.engine import SessionManager
 
-app = FastAPI(title="Shadow Clone")
+
+@asynccontextmanager
+async def lifespan(app):
+    yield
+    await app.state.realtime_sessions.close()
+
+
+app = FastAPI(title="Shadow Clone", lifespan=lifespan)
+app.state.realtime_sessions = SessionManager()
 
 
 @app.exception_handler(OperationalError)
@@ -39,6 +49,7 @@ for router in (
     voice.router,
     conversations.router,
     health.router,
+    realtime.router,
 ):
     app.include_router(router)
 

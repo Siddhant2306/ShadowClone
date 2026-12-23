@@ -42,3 +42,6 @@ From backend: `..\.venv\Scripts\python.exe -m pytest -q`. Automated tests use is
 
 ## Debugging the full flow
 Detailed backend tracing is configured in `backend/.env`. See [the debug guide](backend/docs/debugging.md) for event meanings, token counts, redaction, browser console traces and live log commands. Events go to the terminal and `backend/logs/debug.jsonl`. Restart the backend to activate changes.
+
+## Real-time voice migration
+The new Real-time voice page streams microphone or shared-tab PCM through persistent Gnani STT and cloned-voice TTS connections with incremental Ollama phrases, interruptions and playback acknowledgements. Existing meeting and simulation paths remain. See [setup, limitations and rollback](backend/docs/realtime-setup.md) and [the architecture audit](backend/docs/realtime-migration.md). Run one backend worker; real telephone calls still require an authenticated provider/media gateway.

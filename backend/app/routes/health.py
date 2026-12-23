@@ -12,5 +12,6 @@ def health():
     return {
         "status": "running",
         "voice": "configured" if os.getenv("GNANI_API_KEY") else "needs_api_key",
-        "reasoning": "not_implemented",
+        "reasoning": os.getenv("LLM_PROVIDER", "ollama"),
+        "realtime": os.getenv("REALTIME_ENABLED", "false").lower() == "true",
     }

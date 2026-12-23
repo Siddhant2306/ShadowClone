@@ -9,6 +9,7 @@ const pageDescriptions: Record<string, string> = {
   "Shadow profile": "The details that shape your responses",
   "Voice identity": "Voice enrollment and controls",
   Conversations: "Private, approval-led simulations",
+  "Real-time voice": "Streaming microphone or tab conversation",
   "Live meeting": "Disclosed live audio session",
   Memories: "Your editable context archive",
   Connections: "Provider and platform availability",

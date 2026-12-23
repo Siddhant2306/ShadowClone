@@ -39,6 +39,7 @@ def error_frames(exc):
 def clean(value, key=""):
     # Token usage counters are safe; authentication tokens are not.
     usage_keys = {
+        "llm_first_token",
         "input_tokens",
         "output_tokens",
         "cache_read_input_tokens",
@@ -85,6 +86,7 @@ def emit(event, *, content=None, **fields):
         "time": datetime.now(timezone.utc).isoformat(),
         "event": event,
         "request_id": request_id.get(),
+        "source": "test" if os.getenv("PYTEST_CURRENT_TEST") else "application",
         **fields,
     }
     if content is not None:

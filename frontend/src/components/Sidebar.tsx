@@ -10,7 +10,7 @@ const pageGroups = [
   { label: "YOUR PRESENCE", pages: ["Overview", "Shadow profile"] },
   {
     label: "VOICE & CONVERSATION",
-    pages: ["Voice identity", "Conversations", "Live meeting"],
+    pages: ["Voice identity", "Conversations", "Real-time voice", "Live meeting"],
   },
   { label: "CONTEXT & SETTINGS", pages: ["Memories", "Connections"] },
 ];
