@@ -1,0 +1,7 @@
+Metadata-Version: 2.4
+Name: meeting-transcriber
+Version: 0.1.0
+Summary: Local-first meeting recording and live transcription workspace
+Requires-Python: >=3.11
+Requires-Dist: fastapi<1,>=0.115
+Requires-Dist: uvicorn[standard]<1,>=0.30

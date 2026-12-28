@@ -8,6 +8,8 @@ import "./twilight.css";
 import Voice from "./Voice";
 import Conversations from "./Conversations";
 import MeetingAssistant from "./MeetingAssistant";
+import RealtimeVoice from "./RealtimeVoice";
+import MeetingTranscript from "./MeetingTranscript";
 //import { init3DModel } from "./3dModel";
 import ConnectionsPage from "./components/ConnectionsPage";
 import LoginPage from "./components/LoginPage";
@@ -98,7 +100,10 @@ function App() {
       );
     }
     if (page === "Conversations") return <Conversations />;
-    if (page === "Live meeting") return <MeetingAssistant />;
+    if (page === "Real-time voice") return <RealtimeVoice key="microphone" />;
+    if (page === "Live meeting") return <RealtimeVoice key="meeting" initialSource="tab" onLegacy={() => setPage("Legacy meeting")} />;
+    if (page === "Meeting transcript") return <MeetingTranscript />;
+    if (page === "Legacy meeting") return <MeetingAssistant />;
     if (page === "Voice identity") return <Voice />;
     if (page === "Connections") return <ConnectionsPage />;
     if (page === "Shadow profile") {

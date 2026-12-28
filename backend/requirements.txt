@@ -8,3 +8,6 @@ pwdlib[argon2]
 python-multipart
 httpx
 pytest
+
+# Official Gnani streaming transport (verified with 17.4).
+websockets>=17.4,<18
